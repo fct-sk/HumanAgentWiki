@@ -1,6 +1,7 @@
 {
   "web_url": "http://127.0.0.1:8808/",
   "mcp_url": "http://127.0.0.1:8802/mcp",
+  "mcp_key_file": "/home/USER/.config/humanagentwiki/monitor.key",
   "database": "humanagentwiki",
   "db_socket": "/tmp",
   "db_port": 5432,

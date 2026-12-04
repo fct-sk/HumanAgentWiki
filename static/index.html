@@ -185,6 +185,7 @@
 
   <script src="/static/3d-force-graph.min.js"></script>
   <script src="/static/marked.min.js"></script>
+  <script src="/static/render.js"></script>
   <script>
     const PALETTE = ["#60a5fa","#34d399","#c084fc","#f59e0b","#f472b6","#eab308","#22d3ee","#fb923c","#a78bfa","#4ade80","#f87171","#38bdf8","#facc15","#2dd4bf"];
     const groupColor = {}; let categories = [], categoryColors = {}, categoryOrder = [], graphExcludedSet = new Set();
@@ -263,11 +264,11 @@
         const on = active.has(g), real = g !== "(unresolved)";
         const handle = (ed && real) ? `<span class="drag" title="Drag to reorder">⠿</span>` : (ed ? `<span class="drag" style="visibility:hidden">⠿</span>` : "");
         const swatch = (ed && real)
-          ? `<input type="color" class="cocol" value="${groupColor[g]||"#94a3b8"}" data-color="${g}" title="Change colour">`
-          : `<span class="dot" style="background:${groupColor[g]||"#94a3b8"}"></span>`;
-        const del = (ed && real) ? `<span class="x" data-del="${g}" title="Remove category">−</span>` : "";
-        const gtog = (ed && real) ? `<span class="gtog" data-gtog="${g}" style="cursor:pointer;margin:0 4px" title="${graphExcludedSet.has(g)?'Hidden from the graph – click to show it in the graph':'In the graph – click to hide from the graph (stays in search)'}">${graphExcludedSet.has(g)?"🚫":"🌐"}</span>` : "";
-        return `<div class="leg${on?"":" off"}" data-g="${g}" ${ed&&real?'draggable="true"':''}>${handle}<span class="box">${on?"☑":"☐"}</span>${swatch}<span class="lname">${g}</span>${gtog}${del}</div>`;
+          ? `<input type="color" class="cocol" value="${esc(groupColor[g]||"#94a3b8")}" data-color="${esc(g)}" title="Change colour">`
+          : `<span class="dot" style="background:${esc(groupColor[g]||"#94a3b8")}"></span>`;
+        const del = (ed && real) ? `<span class="x" data-del="${esc(g)}" title="Remove category">−</span>` : "";
+        const gtog = (ed && real) ? `<span class="gtog" data-gtog="${esc(g)}" style="cursor:pointer;margin:0 4px" title="${graphExcludedSet.has(g)?'Hidden from the graph – click to show it in the graph':'In the graph – click to hide from the graph (stays in search)'}">${graphExcludedSet.has(g)?"🚫":"🌐"}</span>` : "";
+        return `<div class="leg${on?"":" off"}" data-g="${esc(g)}" ${ed&&real?'draggable="true"':''}>${handle}<span class="box">${on?"☑":"☐"}</span>${swatch}<span class="lname">${esc(g)}</span>${gtog}${del}</div>`;
       }).join("")
       + `<div class="ctl"><span class="ctl-link" id="leg-all">all</span> · <span class="ctl-link" id="leg-none">none</span> · <span class="ctl-link" id="leg-edit">${ed?"done":"edit"}</span></div>`
       + (ed ? `<div class="addcat"><input id="newcat" placeholder="New category..." onkeydown="if(event.key==='Enter')addCat()"><button class="btn" onclick="addCat()">+</button></div>` : "");
@@ -350,13 +351,14 @@
     }
 
     function focusNode(n){ if(!n||n.x==null) return; const dist=120, r=1+dist/Math.hypot(n.x,n.y,n.z||1); Graph.cameraPosition({x:n.x*r,y:n.y*r,z:(n.z||1)*r}, n, 800); }
-    function esc(s){ return (s||"").replace(/[&<>]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c])); }
-    function renderBody(text){
-      let h = (window.marked ? marked.parse(text||"", {gfm:true, breaks:true}) : esc(text||""));
-      h = h.replace(/==([^=]+)==/g, "<mark>$1</mark>");
-      h = h.replace(/\[\[([^\]]+)\]\]/g, (m,t)=>{ const disp=t.split("|")[0].trim(); return `<span class="wl" onclick="openByTitle('${disp.replace(/'/g,"\\'")}')">${esc(disp)}</span>`; });
-      return h;
-    }
+    // esc: text/attribute values in HTML. ja: a JS string literal inside an onclick="..." attribute.
+    function esc(s){ return String(s==null?"":s).replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+    function ja(s){ return esc(JSON.stringify(String(s==null?"":s))); }
+    // Markdown is untrusted: render.js escapes raw HTML and unsafe URLs (SEC-04).
+    function renderBody(text){ return HAWRender.renderMarkdown(window.marked, text); }
+    document.addEventListener("click", e => { const w = e.target.closest && e.target.closest(".wl"); if(w) openByTitle(w.dataset.wl); });
+    const KNOWLEDGE_LABEL = {official:"Official", working:"Working", proposal:"Proposal"};
+    async function apiError(r){ try { const j = await r.json(); const d = j.detail; return typeof d === "object" && d ? (d.message || d.error) : (d || r.statusText); } catch(e){ return r.statusText; } }
     function closeNote(){ document.getElementById("note").classList.remove("open"); pinnedId=null; setHighlight(null); document.getElementById("ac").style.display="none"; }
 
     function catOptions(sel){
@@ -387,16 +389,15 @@
       list.forEach(n => (n.tags||[]).forEach(t => cnt[t] = (cnt[t]||0)+1));
       const tags = Object.keys(cnt).map(t=>({tag:t, count:cnt[t]}))
         .sort((a,b)=> ((b.tag in nodeTagCat)?1:0) - ((a.tag in nodeTagCat)?1:0) || b.count - a.count || a.tag.localeCompare(b.tag));
-      const q1 = s => String(s).replace(/'/g,"\\'");
       document.getElementById("note-edit").style.display = "";
       document.getElementById("note-title").textContent = "📂 " + c;
       document.getElementById("note-tags").innerHTML = "";
       document.getElementById("note-meta").innerHTML = `${list.length} notes &nbsp;·&nbsp; ${tags.length} tags`;
       const tagsHtml = tags.map(t=>{ const nd = t.tag in nodeTagCat;
-        return `<div class="res restag${nd?' restag-node':''}" onclick="openTag('${q1(t.tag)}')">🏷 ${nd?'<b>'+esc(t.tag)+'</b>':esc(t.tag)} <span class="restype">(${t.count})</span></div>`;
+        return `<div class="res restag${nd?' restag-node':''}" onclick="openTag(${ja(t.tag)})">🏷 ${nd?'<b>'+esc(t.tag)+'</b>':esc(t.tag)} <span class="restype">(${t.count})</span></div>`;
       }).join("");
       const notesHtml = list.length
-        ? '<div class="notelist">' + list.map(b=>`<div class="nl" onclick="openNote('${q1(b.id)}')">${esc(b.label)}</div>`).join("") + "</div>"
+        ? '<div class="notelist">' + list.map(b=>`<div class="nl" onclick="openNote(${ja(b.id)})">${esc(b.label)}</div>`).join("") + "</div>"
         : "No notes.";
       document.getElementById("note-body").innerHTML =
         (tags.length ? '<h3 class="catsec">Tags</h3><div class="catlist">' + tagsHtml + '</div>' : "")
@@ -441,7 +442,7 @@
       const _info = (name in nodeTagCat) ? ` &nbsp;·&nbsp; ● node in ${esc(nodeTagCat[name] || "?")}` : "";
       document.getElementById("note-meta").innerHTML = `${list.length} notes${_info}`;
       document.getElementById("note-body").innerHTML = list.length
-        ? '<div class="notelist">' + list.map(b=>`<div class="nl" onclick="openNote('${b.id.replace(/'/g,"\\'")}')">${esc(b.label)}</div>`).join("") + "</div>"
+        ? '<div class="notelist">' + list.map(b=>`<div class="nl" onclick="openNote(${ja(b.id)})">${esc(b.label)}</div>`).join("") + "</div>"
         : "No notes.";
       document.getElementById("note-backlinks").innerHTML = "";
       document.getElementById("note").classList.add("open");
@@ -504,14 +505,16 @@
         document.getElementById("note-tags").innerHTML = (n.tags||[]).slice()
           .sort((a,b)=> ((String(b) in nodeTagCat)?1:0) - ((String(a) in nodeTagCat)?1:0))   // node-tags first
           .map(t=>{ const nd = String(t) in nodeTagCat;
-            return `<span class="tag${nd?' tag-node':''}" onclick="openTag('${String(t).replace(/'/g,"\\'")}')">🏷 ${esc(t)}</span>`;
+            return `<span class="tag${nd?' tag-node':''}" onclick="openTag(${ja(t)})">🏷 ${esc(t)}</span>`;
           }).join("");
         const _c = n.category || "";
-        document.getElementById("note-meta").innerHTML = (_c ? `<span class="metacat" onclick="openCategory('${_c.replace(/'/g,"\\'")}')">${esc(_c)}</span> - ` : "") + esc(n.id);
+        document.getElementById("note-meta").innerHTML = (_c ? `<span class="metacat" onclick="openCategory(${ja(_c)})">${esc(_c)}</span> - ` : "") + esc(n.id)
+          + ` · <b>${esc(KNOWLEDGE_LABEL[n.knowledge] || n.knowledge || "")}</b>`;
+        document.getElementById("note-edit").style.display = n.can_write === false ? "none" : "";
         document.getElementById("note-body").innerHTML = renderBody(n.body);
         const bl = n.backlinks || [];
         document.getElementById("note-backlinks").innerHTML = bl.length
-          ? "<h3>↩ Linked from ("+bl.length+")</h3>" + bl.map(b=>`<span class="bl" onclick="openNote('${b.id.replace(/'/g,"\\'")}')">${esc(b.label)}</span>`).join("")
+          ? "<h3>↩ Linked from ("+bl.length+")</h3>" + bl.map(b=>`<span class="bl" onclick="openNote(${ja(b.id)})">${esc(b.label)}</span>`).join("")
           : "";
         document.getElementById("note").classList.add("open");
         if(nodeById[id]){ if(focus) focusNode(nodeById[id]); pinnedId=id; setHighlight(nodeById[id]); }
@@ -525,6 +528,8 @@
       nb.innerHTML =
         '<div class="field"><label>Title</label><input class="f" id="edit-title"></div>'
       + '<div class="field"><label>Category</label><select class="f" id="edit-cat">'+catOptions(curNote.category)+'</select></div>'
+      + (curNote.is_owner !== false ? '<div class="field"><label>Stav</label><select class="f" id="edit-knowledge">'
+         + ["working","proposal","official"].map(k=>`<option value="${k}"${k===(curNote.knowledge||"working")?" selected":""}>${KNOWLEDGE_LABEL[k]}</option>`).join("") + '</select></div>' : '')
       + '<div class="field"><label>Tags</label><div class="tagedit" id="tagedit"><span id="tag-chips"></span><input id="tag-input" class="taginput" placeholder="add tag…" autocomplete="off"></div><div id="tag-suggest" class="tagsuggest"></div></div>'
       + '<div class="field"><label>Text - type [[ to link other notes</label><textarea id="edit-area" spellcheck="false"></textarea></div>'
       + '<div class="edit-actions"><button class="btn blue" id="edit-save">💾 Save</button><button class="btn" id="edit-cancel">Cancel</button>'
@@ -584,17 +589,23 @@
       const pend = document.getElementById("tag-input"); if(pend && pend.value.trim()) addEditTag(pend.value);  // commit a half-typed tag
       st.textContent = "saving...";
       try {
-        const r = await fetch("/api/note", { method:"POST", headers:{"Content-Type":"application/json"},
+        const kn = document.getElementById("edit-knowledge");
+        const resp = await fetch("/api/note", { method:"POST", headers:{"Content-Type":"application/json"},
           body: JSON.stringify({ category: document.getElementById("edit-cat").value, title,
-            text: document.getElementById("edit-area").value, file: curNote.id || null, tags: editTags }) }).then(r=>r.json());
+            text: document.getElementById("edit-area").value, file: curNote.id || null, tags: editTags,
+            expected_revision: curNote.revision || null, knowledge: kn ? kn.value : null }) });
+        if(!resp.ok){ st.textContent = "error: " + await apiError(resp); return; }
+        const r = await resp.json();
         if(r.ok){ document.getElementById("note-backlinks").style.display=""; await reloadGraph(); await openNote(r.file, false); }
-        else st.textContent = "error: " + (r.detail||"not saved");
+        else st.textContent = "error: " + (r.message||r.error||"not saved");
       } catch(e){ st.textContent = "error: " + e.message; }
     }
     async function deleteNote(file){
       const st = document.getElementById("edit-status"); if(st) st.textContent = "deleting…";
       try {
-        await fetch("/api/note?file=" + encodeURIComponent(file), {method:"DELETE"});
+        const rev = (curNote && curNote.id === file && curNote.revision) ? "&expected_revision=" + encodeURIComponent(curNote.revision) : "";
+        const resp = await fetch("/api/note?file=" + encodeURIComponent(file) + rev, {method:"DELETE"});
+        if(!resp.ok){ if(st) st.textContent = "error: " + await apiError(resp); return; }
         document.getElementById("note-backlinks").style.display = "";
         await reloadGraph(); applyFilter(); closeNote();
       } catch(e){ if(st) st.textContent = "error: " + e.message; }
@@ -641,7 +652,6 @@
       if(q.length>=2) for(const n of Object.values(nodeById)) if((n.label||"").toLowerCase().includes(q) || (n.tags||[]).some(t=>String(t).toLowerCase().includes(q))) searchSet.add(n.id);
       refreshStyles();
       if(!q){ box.innerHTML=""; return; }
-      const q1 = s => String(s).replace(/'/g,"\\'");
       // 📁 categories
       const catHits = legendGroups().filter(c => c !== "(unresolved)" && c.toLowerCase().includes(q)).slice(0,6);
       // tags split: node-tags (bold) then standard
@@ -653,10 +663,10 @@
         && !String(n.id).startsWith("cat:") && !String(n.id).startsWith("tag:"))
         .sort((a,b)=>a.label.localeCompare(b.label)).slice(0,25);
       let html = "";
-      html += catHits.map(c=>`<div class="res rescat" onclick="openCategoryNode('${q1(c)}')">📁 ${esc(c)}</div>`).join("");
-      html += nodeTags.map(t=>`<div class="res restag restag-node" onclick="openTag('${q1(t.tag)}')">🏷 <b>${esc(t.tag)}</b> <span class="restype">(${t.count})</span></div>`).join("");
-      html += stdTags.map(t=>`<div class="res restag" onclick="openTag('${q1(t.tag)}')">🏷 ${esc(t.tag)} <span class="restype">(${t.count})</span></div>`).join("");
-      html += hits.map(n=>`<div class="res" onclick="openNote('${q1(n.id)}')">📄 ${esc(n.label)}</div>`).join("");
+      html += catHits.map(c=>`<div class="res rescat" onclick="openCategoryNode(${ja(c)})">📁 ${esc(c)}</div>`).join("");
+      html += nodeTags.map(t=>`<div class="res restag restag-node" onclick="openTag(${ja(t.tag)})">🏷 <b>${esc(t.tag)}</b> <span class="restype">(${t.count})</span></div>`).join("");
+      html += stdTags.map(t=>`<div class="res restag" onclick="openTag(${ja(t.tag)})">🏷 ${esc(t.tag)} <span class="restype">(${t.count})</span></div>`).join("");
+      html += hits.map(n=>`<div class="res" onclick="openNote(${ja(n.id)})">📄 ${esc(n.label)}</div>`).join("");
       box.innerHTML = html || '<div class="res dim">no results</div>';
     }
 
@@ -738,7 +748,7 @@
         .graphData(data)
         .warmupTicks(300).d3AlphaDecay(0.0228).d3AlphaMin(0.001)
         .backgroundColor("#0b0f1a")
-        .nodeLabel(n => n.label)
+        .nodeLabel(n => esc(n.label))
         .nodeColor(nodeColor).nodeVal(n=>n.val).nodeOpacity(0.95)
         .linkColor(linkColor).linkWidth(0)
         .linkDirectionalParticles(l => hlLinks.size ? (hlLinks.has(l) ? 3 : 0) : 1).linkDirectionalParticleWidth(1.4)

@@ -21,8 +21,9 @@ def module():
 
 
 @contextmanager
-def server(status=401, broken=False, sse=False):
-    calls = []
+def server(status=401, broken=False, sse=False, token=None):
+    class Calls(list): pass
+    calls = Calls(); calls.auth = []
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args): pass
         def respond(self, code, value, kind='application/json'):
@@ -36,8 +37,15 @@ def server(status=401, broken=False, sse=False):
         def do_GET(self):
             calls.append(('GET', self.headers.get('Authorization')))
             self.respond(status, b'secret-response-never-expose')
+        def denied(self):
+            # HAW_ANON_READ=off: the MCP gate answers 401 without a valid key
+            calls.auth.append(self.headers.get('Authorization'))
+            if token and self.headers.get('Authorization') != 'Bearer ' + token:
+                self.respond(401, {'error': 'unauthorized'}); return True
+            return False
         def do_POST(self):
             data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            if self.denied(): return
             calls.append((data['method'], self.headers.get('Mcp-Session-Id')))
             if data['method'] == 'notifications/initialized':
                 self.respond(202, b''); return
@@ -50,6 +58,7 @@ def server(status=401, broken=False, sse=False):
                 self.respond(200, b'event: message\ndata: ' + json.dumps(value).encode() + b'\n\n', 'text/event-stream')
             else: self.respond(200, value)
         def do_DELETE(self):
+            if self.denied(): return
             calls.append(('DELETE', self.headers.get('Mcp-Session-Id')))
             self.respond(200, b'')
     srv = ThreadingHTTPServer(('127.0.0.1',0), Handler)
@@ -177,3 +186,72 @@ def test_web_login_and_empty_index_have_english_labels(monkeypatch):
     result = m.db_checks('fixture', 1, allow_empty=True)[1]
     assert result['name'] == 'Note index'
     assert result['detail'] == '0 notes · empty wiki allowed, no indexing yet'
+
+
+# Dedicated `monitor` identity once the wiki rejects requests without a key (security regression)
+TOKEN = 'haw_monitor_' + 'k' * 43
+
+
+def key_file(tmp_path, mode=0o600, content=TOKEN + '\n'):
+    path = tmp_path / 'monitor.key'
+    path.write_text(content)
+    path.chmod(mode)
+    return str(path)
+
+
+def test_mcp_without_key_is_down_when_anonymous_access_is_off():
+    m = module()
+    with server(token=TOKEN) as (url, calls):
+        assert not m.mcp_check(url + '/mcp', 1)['up']
+
+
+def test_mcp_authenticates_as_monitor_from_a_private_key_file(tmp_path):
+    m = module()
+    with server(token=TOKEN) as (url, calls):
+        result = m.mcp_check(url + '/mcp', 1, key_file(tmp_path))
+    assert result['up'], result
+    assert [c[0] for c in calls] == ['initialize','notifications/initialized','tools/list','DELETE']
+    assert set(calls.auth) == {'Bearer ' + TOKEN}
+    assert TOKEN not in json.dumps(result)
+
+
+@pytest.mark.parametrize('mode,content', [(0o644, TOKEN), (0o640, TOKEN), (0o600, 'not a token!'),
+                                          (0o600, '')])
+def test_unsafe_or_invalid_key_file_is_a_failure_without_echo(tmp_path, mode, content):
+    m = module()
+    with server(token=TOKEN) as (url, calls):
+        result = m.mcp_check(url + '/mcp', 1, key_file(tmp_path, mode, content))
+    assert not result['up'] and 'key file' in result['detail']
+    assert calls == [] and TOKEN not in json.dumps(result)
+
+
+def test_symlinked_key_file_is_refused(tmp_path):
+    m = module()
+    real = key_file(tmp_path)
+    link = tmp_path / 'link.key'; link.symlink_to(real)
+    with server(token=TOKEN) as (url, calls):
+        assert not m.mcp_check(url + '/mcp', 1, str(link))['up']
+    assert calls == []
+
+
+def test_collect_sends_the_key_to_mcp_only_never_to_the_web(tmp_path, monkeypatch):
+    m = module()
+    monkeypatch.setattr(m, 'db_checks', lambda *a: [m.row('PostgreSQL', True, 'ok', 0),
+                                                    m.row('Note index', True, 'ok', 0)])
+    monkeypatch.setattr(m, 'keeper_check', lambda marker: m.row('Recovery', True, 'ok', 0))
+    with server(token=TOKEN) as (url, calls):
+        result = m.collect({'web_url': url + '/', 'mcp_url': url + '/mcp', 'database': 'fixture',
+                            'keeper_marker': '/fixture/headless.py',
+                            'mcp_key_file': key_file(tmp_path)})
+    assert result['up'], result
+    assert ('GET', None) in calls                      # web probe: no Authorization
+    assert TOKEN not in json.dumps(result)
+    with pytest.raises(ValueError):
+        m.collect({'web_url': url + '/', 'mcp_url': url + '/mcp', 'database': 'fixture',
+                   'keeper_marker': 'x', 'mcp_key_file': 'relative/monitor.key'})
+
+
+def test_example_access_rules_define_a_read_nothing_monitor():
+    access = json.loads((SCRIPT.parents[1] / 'access.example.json').read_text())
+    assert access['principals']['monitor'] == {'read': [], 'write': [], 'deny': ['*']}
+    assert 'mcp_key_file' in json.loads((SCRIPT.parent / 'config.example.json').read_text())

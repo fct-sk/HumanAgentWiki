@@ -3,7 +3,8 @@
 This generic **service-card module** belongs to HumanAgentWiki. It uses Agentsmon's
 documented `services[].command`/JSON `rows` interface, with the existing service
 renderer, uptime, SLA and 90-day timeline. It needs no product-specific core edits, private plugin
-fork, custom JavaScript, database password or web password. Table-plugin workers
+fork, custom JavaScript, database password or web password. The MCP probe uses its own
+access key (principal `monitor`), which may read no notes. Table-plugin workers
 are intended for agent tables; this integration uses the supported service module
 path because that path already persists health history.
 
@@ -32,12 +33,30 @@ path because that path already persists health history.
    this display option; older versions still probe correctly but hide details in
    tooltips. Updating the renderer requires a dashboard-only restart.
 3. For an intentionally empty wiki only, set `allow_empty: true`.
+4. MCP key (required once the wiki runs with `HAW_ANON_READ=off`, harmless before).
+   The `monitor` principal in `access.json` must be `{"read": [], "write": [], "deny": ["*"]}`
+   (as in `access.example.json`): it passes the MCP key gate for initialize + tools/list
+   but every read tool returns nothing and every write is refused. As the user that runs
+   Agentsmon:
+
+   ```sh
+   umask 077
+   ./haw keys add monitor | tail -n 1 > ~/.config/humanagentwiki/monitor.key
+   chmod 600 ~/.config/humanagentwiki/monitor.key
+   ```
+
+   and set `"mcp_key_file": "/absolute/path/to/monitor.key"` in the health config. The key
+   file must be a regular file owned by that user without group/other permissions;
+   symlinks are refused. The key is sent only to the MCP endpoint, never to the web probe,
+   and never printed. Rotate with `./haw keys revoke monitor` + the steps above.
 
 ## What the evidence means
 
 - Web: anonymous request requires login (401). It does not test a password.
 - MCP: a real initialize + tools/list exchange checks all three read tools.
-  It reads no notes and closes the temporary session.
+  It reads no notes and closes the temporary session. With `mcp_key_file` it
+  authenticates as `monitor`; a missing or non-private key file is reported as an MCP
+  failure without echoing the file.
 - PostgreSQL: a read-only SELECT via a local UNIX socket, with connect/statement
   timeouts. No application `.env`, embedding model, auth file or note text is read.
 - Index: count of **files**, not chunks. Time is `max(files.updated_at)`, the last

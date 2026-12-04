@@ -14,10 +14,10 @@ Sections are split on `##` / `###` headings; `[[wikilinks]]` build the graph.
 import os
 import re
 import sys
-import glob
 import json
 import time
 import hashlib
+import notesfs
 from common import connect, embed, embedding_token_limit, get_model, NOTES_DIR
 
 HEADER_RE = re.compile(r'^(#{2,3})\s+(.*)$')
@@ -113,10 +113,15 @@ def category_label(raw):
     return CATEGORY_LABELS.get(raw) or CATEGORY_LABELS.get(str(raw).lower()) or (raw[:1].upper() + raw[1:])
 
 
-def process_file(path):
+def process_file(path, data=None):
+    """Chunks of one note. `data` = the file's bytes when the caller already took a snapshot
+    (so the stored hash and the indexed text come from the same read). Symlinks are refused."""
     rel = os.path.relpath(path, NOTES_DIR)
-    with open(path, encoding='utf-8') as f:
-        raw = f.read()
+    if data is None:
+        data = notesfs.read_bytes(NOTES_DIR, rel)
+        if data is None:
+            raise FileNotFoundError(rel)
+    raw = data.decode('utf-8')
     fm, body = parse_frontmatter(raw)
     f_title  = fm.get('title', os.path.splitext(os.path.basename(rel))[0])
     raw = fm.get('category') or fm.get('project') or category_of(rel)
@@ -221,7 +226,9 @@ INSERT_SQL = """
 
 
 def list_files():
-    files = [p for p in glob.glob(f"{NOTES_DIR}/**/*.md", recursive=True)
+    # Symlinked files and directories are never indexed: an alias could expose a private
+    # folder under a readable path (see notesfs.py).
+    files = [p for p in notesfs.walk_md(NOTES_DIR)
              if not any(s in p + '/' for s in SKIP_DIRS)]
     if INCLUDE_DIRS:
         files = [p for p in files
@@ -230,19 +237,26 @@ def list_files():
 
 
 def file_hash(path):
-    h = hashlib.sha256()
-    with open(path, 'rb') as f:
-        h.update(f.read())
-    return h.hexdigest()
+    """SHA-256 of a note below NOTES_DIR, read without following symlinks."""
+    data = notesfs.read_bytes(NOTES_DIR, os.path.relpath(path, NOTES_DIR))
+    if data is None:
+        raise FileNotFoundError(path)
+    return hashlib.sha256(data).hexdigest()
 
 
-def reindex_files(cur, abs_files):
-    """Delete old chunks for these files and insert freshly embedded ones."""
+def reindex_files(cur, abs_files, hashes=None):
+    """Delete old chunks for these files and insert freshly embedded ones.
+    `hashes` (dict, optional) receives {rel: sha256} of exactly the bytes that were indexed."""
     rels = [os.path.relpath(p, NOTES_DIR) for p in abs_files]
     chunks = []
     for p in abs_files:
         try:
-            chunks += process_file(p)
+            data = notesfs.read_bytes(NOTES_DIR, os.path.relpath(p, NOTES_DIR))
+            if data is None:
+                raise FileNotFoundError(p)
+            chunks += process_file(p, data)
+            if hashes is not None:
+                hashes[os.path.relpath(p, NOTES_DIR)] = hashlib.sha256(data).hexdigest()
         except Exception as e:
             print("  error", p, e)
     if rels:
@@ -285,11 +299,15 @@ def run(full=False):
 
     t0 = time.time()
     print(f"Embedding {len(changed)} file(s)...")
-    n = reindex_files(cur, [disk[r] for r in changed])
+    indexed = {}
+    n = reindex_files(cur, [disk[r] for r in changed], indexed)
     for r in changed:
+        if r not in indexed:            # unreadable / vanished: no hash, retried next run
+            continue
+        # the hash of the bytes that were actually indexed (brain_get relies on this pairing)
         cur.execute("""INSERT INTO files (file, hash, updated_at) VALUES (%s, %s, now())
                        ON CONFLICT (file) DO UPDATE SET hash = EXCLUDED.hash, updated_at = now()""",
-                    (r, disk_hash[r]))
+                    (r, indexed[r]))
     cur.execute("SELECT count(*) FROM chunks")
     print(f"  done in {time.time() - t0:.1f}s - {n} chunks written, {cur.fetchone()[0]} total in index.")
     conn.close()

@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Read-only Agentsmon service-card module. No dotenv/auth, model or note content.
+"""Read-only Agentsmon service-card module. No dotenv, web credentials, model or note content.
 
-Run with HAW's Python (psycopg) and an explicit non-secret JSON config. Recovery
-belongs exclusively to the installation's existing keeper, never this probe.
+Run with HAW's Python (psycopg) and an explicit non-secret JSON config. When the wiki
+rejects requests without a key (HAW_ANON_READ=off), the MCP probe authenticates as the
+dedicated `monitor` principal, whose key is read from a private file (mcp_key_file) and
+which may read no notes. Recovery belongs exclusively to the installation's existing
+keeper, never this probe.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -14,11 +17,32 @@ import os
 from pathlib import Path
 import pwd
 import re
+import stat
 import subprocess
 import time
 from urllib.parse import urlsplit
 
 MAX_RESPONSE = 131072
+TOKEN_RE = re.compile(r'[A-Za-z0-9_-]{16,512}')
+
+
+def read_key(path):
+    """Bearer token of the `monitor` principal. The file must be an absolute, private (no
+    group/other permissions) regular file owned by this user; symlinks are refused."""
+    if not isinstance(path, str) or not path.startswith('/'):
+        raise ValueError('Key file must be an absolute path')
+    # O_NONBLOCK: a FIFO must be refused by the regular-file check, not block the open.
+    fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_CLOEXEC', 0)
+                 | getattr(os, 'O_NONBLOCK', 0))
+    with os.fdopen(fd, 'rb') as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+            raise ValueError('Key file must be a private regular file of this user')
+        raw = f.read(4097)
+    token = raw.decode('ascii', 'replace').strip()
+    if len(raw) > 4096 or not TOKEN_RE.fullmatch(token):
+        raise ValueError('Invalid key file')
+    return token
 
 
 def endpoint(url):
@@ -51,10 +75,17 @@ def web_check(url, timeout):
         if conn: conn.close()
 
 
-def mcp_check(url, timeout):
+def mcp_check(url, timeout, key_file=None):
     started = time.monotonic(); session = None
     deadline = started + timeout
     p = endpoint(url)
+    token = None
+    if key_file is not None:
+        try: token = read_key(key_file)
+        except Exception:
+            # Never relay the path's content or the exception text.
+            return row('MCP', False, 'Monitor key file missing, unreadable or not private (0600)',
+                       started)
 
     def request(method, payload=None):
         nonlocal session
@@ -63,6 +94,7 @@ def mcp_check(url, timeout):
         conn = http.client.HTTPConnection(p.hostname, p.port, timeout=left)
         headers = {'Content-Type': 'application/json', 'Accept':'application/json, text/event-stream'}
         if session: headers['Mcp-Session-Id'] = session
+        if token: headers['Authorization'] = 'Bearer ' + token
         try:
             conn.request(method, p.path or '/', json.dumps(payload) if payload else None, headers)
             response = conn.getresponse()
@@ -155,7 +187,8 @@ def keeper_check(marker):
 
 
 def collect(settings):
-    allowed = {'web_url','mcp_url','database','allow_empty','keeper_marker','timeout_seconds','db_socket','db_port'}
+    allowed = {'web_url','mcp_url','database','allow_empty','keeper_marker','timeout_seconds','db_socket','db_port',
+               'mcp_key_file'}
     if not isinstance(settings, dict) or set(settings) - allowed: raise ValueError('Invalid configuration')
     for key in ('web_url','mcp_url'): endpoint(settings[key])
     database = settings['database']; marker = settings['keeper_marker']
@@ -169,12 +202,15 @@ def collect(settings):
     if not isinstance(socket_dir,str) or not socket_dir.startswith('/') or ',' in socket_dir:
         raise ValueError('Use a single local database socket directory')
     if type(port) is not int or not 1 <= port <= 65535: raise ValueError('Invalid database port')
+    key_file = settings.get('mcp_key_file')
+    if key_file is not None and (not isinstance(key_file, str) or not key_file.startswith('/')):
+        raise ValueError('Invalid key file path')
     timeout = float(settings.get('timeout_seconds',3))
     if not 0.2 <= timeout <= 4: raise ValueError('Invalid timeout')
     started = time.monotonic()
     with ThreadPoolExecutor(max_workers=4) as pool:
         web = pool.submit(web_check, settings['web_url'], timeout)
-        mcp = pool.submit(mcp_check, settings['mcp_url'], timeout)
+        mcp = pool.submit(mcp_check, settings['mcp_url'], timeout, key_file)
         db = pool.submit(db_checks, database, timeout, empty, socket_dir, port)
         keeper = pool.submit(keeper_check, marker)
         rows = [web.result(), mcp.result(), *db.result(), keeper.result()]
