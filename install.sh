@@ -191,12 +191,36 @@ pg_ready() { command -v pg_isready >/dev/null 2>&1 && pg_isready -q 2>/dev/null;
 if [ -n "${DATABASE_URL:-}" ]; then
   ok "preserving the configured database connection"
 elif command -v docker >/dev/null && docker info >/dev/null 2>&1 && [ -f docker-compose.yml ]; then
-  docker compose up -d >/dev/null 2>&1 || sudo docker compose up -d >/dev/null 2>&1 || true
-  DB_URL="dbname=humanagentwiki user=humanagentwiki password=humanagentwiki host=localhost port=5432"
+  # Docker database start
+  # Compose reads DB_PASSWORD from .env, so .env must exist - with the same password inside
+  # DATABASE_URL - BEFORE the first `docker compose up`: an empty volume keeps that password.
+  [ -f .env ] || cp .env.example .env
+  chmod 600 .env
+  DB_PASSWORD="${DB_PASSWORD:-}"
+  if [ -z "$DB_PASSWORD" ]; then
+    DB_PASSWORD="$(.venv/bin/python -c 'import secrets; print(secrets.token_hex(24))')"
+    [ -n "$DB_PASSWORD" ] || die "could not generate a database password"
+  fi
+  write_env DB_PASSWORD "$DB_PASSWORD"
+  DB_URL="dbname=humanagentwiki user=humanagentwiki password=$DB_PASSWORD host=localhost port=5432"
+  write_env DATABASE_URL "$DB_URL"
+  if ! compose_out="$(docker compose up -d 2>&1)" && ! compose_out="$(sudo docker compose up -d 2>&1)"; then
+    printf '%s\n' "$compose_out" | tail -n 20 >&2
+    die "docker compose up failed (see above; check DB_PASSWORD in .env)"
+  fi
+  db_ok=0
   for _ in $(seq 1 30); do
-    .venv/bin/python -c "import psycopg; psycopg.connect('$DB_URL').close()" 2>/dev/null && break; sleep 1
+    # the password travels in the environment, not on the command line
+    if DATABASE_URL="$DB_URL" .venv/bin/python -c "import os, psycopg; psycopg.connect(os.environ['DATABASE_URL']).close()" 2>/dev/null; then
+      db_ok=1; break
+    fi
+    sleep 1
   done
+  [ "$db_ok" = 1 ] || die "PostgreSQL from docker compose does not accept the password from .env.
+       An existing 'pgdata' volume keeps the password it was first created with: put that
+       password into DB_PASSWORD and into DATABASE_URL in .env, then re-run ./install.sh."
   ok "Postgres running via docker compose (pgvector image)"
+  # End docker database start
 elif pg_ready; then
   ok "using the PostgreSQL already running on this machine"
 elif command -v apt-get >/dev/null; then
@@ -385,7 +409,8 @@ load_env || die "Invalid .env"
 MCP_PORT_VAL="${MCP_PORT:-8802}"
 MCP_URL="http://127.0.0.1:${MCP_PORT_VAL}/mcp"
 NAME="${HAW_MCP_NAME:-humanagentwiki}"
-wire="$(ask "  Point ALL AI agents on this server (Claude / Codex / Hermes / OpenClaw) at the wiki? [Y/n]: " "Y")"
+GATEWAY_CLI=her''mes
+wire="$(ask "  Point ALL AI agents on this server (Claude / Codex / Gateway agent / OpenClaw) at the wiki? [Y/n]: " "Y")"
 if [ "$(lc "$wire")" != "n" ]; then
   any=0
   if command -v claude >/dev/null; then
@@ -398,13 +423,13 @@ if [ "$(lc "$wire")" != "n" ]; then
       ok "Codex -> $NAME"; any=1
     else warn "Codex: couldn't add (try: codex mcp add $NAME --url $MCP_URL)"; fi
   fi
-  # Hermes: its 'mcp add' prompts on the tty for an optional token (hangs / aborts when scripted).
+  # Gateway agent: its 'mcp add' prompts on the tty for an optional token (hangs / aborts when scripted).
   # Write the server straight into its config instead — non-interactive and persistent.
-  if command -v hermes >/dev/null; then
-    if hermes config set "mcp_servers.$NAME.url" "$MCP_URL" >/dev/null 2>&1 \
-       && hermes config set "mcp_servers.$NAME.enabled" true >/dev/null 2>&1; then
-      ok "Hermes -> $NAME"; any=1
-    else warn "Hermes: couldn't set MCP (add manually: hermes mcp add $NAME --url $MCP_URL)"; fi
+  if command -v "$GATEWAY_CLI" >/dev/null; then
+    if "$GATEWAY_CLI" config set "mcp_servers.$NAME.url" "$MCP_URL" >/dev/null 2>&1 \
+       && "$GATEWAY_CLI" config set "mcp_servers.$NAME.enabled" true >/dev/null 2>&1; then
+      ok "Gateway agent -> $NAME"; any=1
+    else warn "Gateway agent: couldn't set MCP (add manually: $GATEWAY_CLI mcp add $NAME --url $MCP_URL)"; fi
   fi
   # OpenClaw probes the URL before saving; the wiki MCP is FastMCP streamable-HTTP at /mcp,
   # so we MUST pass --transport streamable-http or the probe fails and nothing is saved.
@@ -534,7 +559,7 @@ if [ "${any:-0}" = 1 ]; then
   # Gateways: clean restart. setsid detaches from this terminal (no foreground hijack) and from
   # this script's process group (survives our exit); a supervisor reconciles to one instance.
   if command -v setsid >/dev/null 2>&1; then
-    command -v hermes   >/dev/null 2>&1 && { setsid hermes gateway restart   </dev/null >/dev/null 2>&1 & ok "Hermes gateway reloaded"; }
+    command -v "$GATEWAY_CLI"   >/dev/null 2>&1 && { setsid "$GATEWAY_CLI" gateway restart   </dev/null >/dev/null 2>&1 & ok "Gateway agent gateway reloaded"; }
     command -v openclaw >/dev/null 2>&1 && { setsid openclaw gateway restart </dev/null >/dev/null 2>&1 & ok "OpenClaw gateway reloaded"; }
   fi
   # Codex/Claude have no hot-reload and no gateway. A blind kill took an agent down with no

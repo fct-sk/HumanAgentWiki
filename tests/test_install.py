@@ -319,3 +319,75 @@ def test_cpu_torch_index_only_on_linux_without_gpu():
 def test_failed_swap_does_not_leave_the_file():
     block = section('step "Adding 4 GB swap', '# 6) schema')
     assert 'rm -f /swapfile' in block.split('else', 1)[1]
+
+
+# ---------- security regression: fresh Docker database start ----------
+ROOT = INSTALL.parent
+FAKE_PY = """#!/bin/sh
+case "$*" in *secrets*) echo 5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed; exit 0;; esac
+[ "${CONNECT_RC:-0}" = 0 ] || exit 1
+pw="$(grep '^DB_PASSWORD=' .env | cut -d= -f2-)"
+[ -n "$pw" ] || exit 1
+case "$DATABASE_URL" in *"password=$pw "*) exit 0;; esac
+exit 1
+"""
+
+
+def docker_start(tmp_path, compose_rc=0, connect_rc=0, env_file=None, prefix=""):
+    (tmp_path / ".env.example").write_text((ROOT / ".env.example").read_text())
+    if env_file is not None:
+        (tmp_path / ".env").write_text(env_file)
+    (tmp_path / ".venv/bin").mkdir(parents=True)
+    py = tmp_path / ".venv/bin/python"
+    py.write_text(FAKE_PY)
+    py.chmod(0o700)
+    code = section("# Docker database start", "# End docker database start")
+    fakes = ('die(){ echo "DIE: $*" >&2; exit 1; }; ok(){ :; }; sleep(){ :; }; '
+             'sudo(){ "$@"; }; '
+             f'docker(){{ cp .env env-at-compose 2>/dev/null; echo "$*" >> docker-calls; return {compose_rc}; }}; '
+             f'export CONNECT_RC={connect_rc};\n')
+    return shell(fakes + prefix + code, tmp_path)
+
+
+def test_docker_start_configures_matching_password_before_compose(tmp_path):
+    result = docker_start(tmp_path)
+    assert result.returncode == 0, result.stderr
+    env = (tmp_path / ".env").read_text()
+    pw = [l.split("=", 1)[1] for l in env.splitlines() if l.startswith("DB_PASSWORD=")][0]
+    assert len(pw) >= 32 and pw != "humanagentwiki"
+    assert f"DATABASE_URL=dbname=humanagentwiki user=humanagentwiki password={pw} host=" in env
+    assert f"DB_PASSWORD={pw}" in (tmp_path / "env-at-compose").read_text()   # before `up`
+    assert "compose up -d" in (tmp_path / "docker-calls").read_text()
+    assert oct((tmp_path / ".env").stat().st_mode & 0o777) == "0o600"
+
+
+def test_docker_start_keeps_an_existing_password(tmp_path):
+    # .env with DB_PASSWORD but no DATABASE_URL: load_env exported it before this section
+    result = docker_start(tmp_path, env_file="DB_PASSWORD=existing-volume-pw\n",
+                          prefix="export DB_PASSWORD=existing-volume-pw;\n")
+    assert result.returncode == 0, result.stderr
+    env = (tmp_path / ".env").read_text()
+    assert env.count("DB_PASSWORD=") == 1 and "DB_PASSWORD=existing-volume-pw" in env
+    assert "password=existing-volume-pw host=" in env
+
+
+@pytest.mark.parametrize("compose_rc,connect_rc,message", [
+    (1, 0, "docker compose up failed"), (0, 1, "does not accept the password")])
+def test_docker_start_fails_loudly(tmp_path, compose_rc, connect_rc, message):
+    result = docker_start(tmp_path, compose_rc=compose_rc, connect_rc=connect_rc)
+    assert result.returncode != 0
+    assert message in result.stderr
+
+
+def test_compose_requires_the_password_and_docs_configure_before_starting():
+    compose = (ROOT / "docker-compose.yml").read_text()
+    assert "POSTGRES_PASSWORD: ${DB_PASSWORD:?" in compose
+    assert "POSTGRES_PASSWORD: humanagentwiki" not in compose
+    example = (ROOT / ".env.example").read_text()
+    assert "\nDB_PASSWORD=\n" in example and "password=CHANGE_ME" in example
+    assert "password=humanagentwiki" not in example
+    assert "password=humanagentwiki" not in INSTALL.read_text()
+    readme = (ROOT / "README.md").read_text()
+    quick = readme[readme.index("## Quick start"):]
+    assert quick.index("cp .env.example .env") < quick.index("docker compose up -d")
+    assert quick.index("DB_PASSWORD=") < quick.index("docker compose up -d")

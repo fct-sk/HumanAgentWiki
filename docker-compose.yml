@@ -1,12 +1,15 @@
 services:
   db:
     image: pgvector/pgvector:pg17
+    restart: unless-stopped
     environment:
       POSTGRES_DB: humanagentwiki
       POSTGRES_USER: humanagentwiki
-      POSTGRES_PASSWORD: humanagentwiki
+      # From .env (same value as password= in DATABASE_URL). Compose refuses to start without it.
+      # Only the FIRST start of an empty pgdata volume applies it; later changes need ALTER ROLE.
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env - the same value as password= in DATABASE_URL}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
 

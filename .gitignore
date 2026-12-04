@@ -12,6 +12,9 @@ venv/
 # Interrupted atomic configuration writes can contain credentials.
 .env.??????
 *.local
+# Access keys/rules belong outside the repo (~/.config/humanagentwiki); never commit copies.
+keys.json
+access.json
 
 # Logs / state
 *.log
@@ -19,3 +22,4 @@ state/
 
 # OS
 .DS_Store
+.db-secrets
