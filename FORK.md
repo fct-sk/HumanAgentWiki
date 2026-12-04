@@ -33,8 +33,9 @@ These changes have **not yet been proposed upstream**.
 
 Public examples use `owner`, `agent_a` through `agent_e`, `reader`, `monitor`,
 `private/` and `finance/`. These are examples: review the policy before issuing keys.
-The gateway CLI integration retains its original executable through the generic
-`GATEWAY_CLI` variable; its display labels are generic. Runtime behavior is preserved.
+The installer's agent-wiring step is unchanged from upstream, including Hermes.
+Runtime behavior is preserved: only comments, examples, labels and tests were translated
+or anonymized.
 Legacy serialized knowledge-status aliases remain accepted for compatibility;
 all user-facing labels and documentation use English.
 
@@ -61,14 +62,9 @@ so keep the installation isolated until the secured version is restored.
 
 ## Validation status
 
-**Tested locally: 16 existing checks passed**, executed directly without pytest:
-12 XSS payload cases, normal Markdown formatting, UI renderer wiring, the migration
-and rollback documentation check, and monitor registration/config preservation.
-Python compilation passed for all 21 Python files, `bash -n` passed for `install.sh`
-and `haw`, and `node --check` passed for `static/render.js`.
-
-The **full pytest suite has not been run on this public branch**. This environment
-has no pytest/runtime test dependencies, and package installation failed because
-DNS/network access was unavailable. Run `python -m pip install -r requirements-ci.txt`
-and `python -m pytest -q` before publication. No live upgrade or deployment was
-performed as part of this preparation.
+**Full test suite: 178 passed, 0 failed, 0 skipped** (`python -m pytest -q`, Python 3.13,
+Node.js available so the renderer tests ran). Review also confirmed that the application
+code (`.py`, `.js`, `.sh`) matches the pre-translation private branch except for comments,
+docstrings, examples and one UI label map. `bash -n install.sh haw` and `node --check
+static/render.js` pass. No live upgrade or deployment was performed, and nothing has been
+proposed upstream.

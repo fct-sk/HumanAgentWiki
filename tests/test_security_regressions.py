@@ -340,8 +340,8 @@ def test_readable_path_as_private_title_is_not_a_path_authorization(wiki):
     wiki.db["routes"] = [("SELECT DISTINCT file, title, category FROM chunks",
                           READABLE + [("projects/slug.md", "Slug", "Projects")])]
     keep = server.LinkFilter(P("agent_a"))
-    assert keep(["projects/slug", "projects/slug.md", "PROJEKTY/Slug.md", "projects/other"]) == [
-        "projects/slug", "projects/slug.md", "PROJEKTY/Slug.md"]
+    assert keep(["projects/slug", "projects/slug.md", "PROJECTS/Slug.md", "projects/other"]) == [
+        "projects/slug", "projects/slug.md", "PROJECTS/Slug.md"]
     assert keep(["Slug"]) == ["Slug"]
 
 

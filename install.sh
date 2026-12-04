@@ -409,8 +409,7 @@ load_env || die "Invalid .env"
 MCP_PORT_VAL="${MCP_PORT:-8802}"
 MCP_URL="http://127.0.0.1:${MCP_PORT_VAL}/mcp"
 NAME="${HAW_MCP_NAME:-humanagentwiki}"
-GATEWAY_CLI=her''mes
-wire="$(ask "  Point ALL AI agents on this server (Claude / Codex / Gateway agent / OpenClaw) at the wiki? [Y/n]: " "Y")"
+wire="$(ask "  Point ALL AI agents on this server (Claude / Codex / Hermes / OpenClaw) at the wiki? [Y/n]: " "Y")"
 if [ "$(lc "$wire")" != "n" ]; then
   any=0
   if command -v claude >/dev/null; then
@@ -423,13 +422,13 @@ if [ "$(lc "$wire")" != "n" ]; then
       ok "Codex -> $NAME"; any=1
     else warn "Codex: couldn't add (try: codex mcp add $NAME --url $MCP_URL)"; fi
   fi
-  # Gateway agent: its 'mcp add' prompts on the tty for an optional token (hangs / aborts when scripted).
+  # Hermes: its 'mcp add' prompts on the tty for an optional token (hangs / aborts when scripted).
   # Write the server straight into its config instead — non-interactive and persistent.
-  if command -v "$GATEWAY_CLI" >/dev/null; then
-    if "$GATEWAY_CLI" config set "mcp_servers.$NAME.url" "$MCP_URL" >/dev/null 2>&1 \
-       && "$GATEWAY_CLI" config set "mcp_servers.$NAME.enabled" true >/dev/null 2>&1; then
-      ok "Gateway agent -> $NAME"; any=1
-    else warn "Gateway agent: couldn't set MCP (add manually: $GATEWAY_CLI mcp add $NAME --url $MCP_URL)"; fi
+  if command -v hermes >/dev/null; then
+    if hermes config set "mcp_servers.$NAME.url" "$MCP_URL" >/dev/null 2>&1 \
+       && hermes config set "mcp_servers.$NAME.enabled" true >/dev/null 2>&1; then
+      ok "Hermes -> $NAME"; any=1
+    else warn "Hermes: couldn't set MCP (add manually: hermes mcp add $NAME --url $MCP_URL)"; fi
   fi
   # OpenClaw probes the URL before saving; the wiki MCP is FastMCP streamable-HTTP at /mcp,
   # so we MUST pass --transport streamable-http or the probe fails and nothing is saved.
@@ -559,7 +558,7 @@ if [ "${any:-0}" = 1 ]; then
   # Gateways: clean restart. setsid detaches from this terminal (no foreground hijack) and from
   # this script's process group (survives our exit); a supervisor reconciles to one instance.
   if command -v setsid >/dev/null 2>&1; then
-    command -v "$GATEWAY_CLI"   >/dev/null 2>&1 && { setsid "$GATEWAY_CLI" gateway restart   </dev/null >/dev/null 2>&1 & ok "Gateway agent gateway reloaded"; }
+    command -v hermes   >/dev/null 2>&1 && { setsid hermes gateway restart   </dev/null >/dev/null 2>&1 & ok "Hermes gateway reloaded"; }
     command -v openclaw >/dev/null 2>&1 && { setsid openclaw gateway restart </dev/null >/dev/null 2>&1 & ok "OpenClaw gateway reloaded"; }
   fi
   # Codex/Claude have no hot-reload and no gateway. A blind kill took an agent down with no
