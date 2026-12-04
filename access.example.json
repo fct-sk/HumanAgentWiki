@@ -2,90 +2,13 @@
   "_comment": "Who may read/write which note folders. Copy to ~/.config/humanagentwiki/access.json (./haw access init). Prefixes are paths under NOTES_DIR ('*' = all); 'deny' always wins; matching ignores case. Principals missing here get nothing. The owner always has full access and is the only one who may mark notes official. 'monitor' is the health-check identity: it passes the MCP key gate but may read and write nothing.",
   "owner": "owner",
   "principals": {
-    "anonymous": {
-      "read": [
-        "*"
-      ],
-      "write": [],
-      "deny": [
-        "private",
-        "finance"
-      ]
-    },
-    "agent_b": {
-      "read": [
-        "*"
-      ],
-      "write": [
-        "*"
-      ],
-      "deny": [
-        "private",
-        "finance"
-      ]
-    },
-    "agent_a": {
-      "read": [
-        "*"
-      ],
-      "write": [
-        "*"
-      ],
-      "deny": [
-        "private",
-        "finance"
-      ]
-    },
-    "agent_c": {
-      "read": [
-        "*"
-      ],
-      "write": [
-        "*"
-      ],
-      "deny": [
-        "private",
-        "finance"
-      ]
-    },
-    "agent_d": {
-      "read": [
-        "*"
-      ],
-      "write": [
-        "*"
-      ],
-      "deny": [
-        "private",
-        "finance"
-      ]
-    },
-    "agent_e": {
-      "read": [
-        "*"
-      ],
-      "write": [
-        "*"
-      ],
-      "deny": [
-        "private",
-        "finance"
-      ]
-    },
-    "reader": {
-      "read": [],
-      "write": [],
-      "deny": [
-        "private",
-        "finance"
-      ]
-    },
-    "monitor": {
-      "read": [],
-      "write": [],
-      "deny": [
-        "*"
-      ]
-    }
+    "anonymous":   {"read": ["*"], "write": [], "deny": ["private", "finance"]},
+    "agent_b":     {"read": ["*"], "write": ["*"], "deny": ["private", "finance"]},
+    "agent_a":     {"read": ["*"], "write": ["*"], "deny": ["private", "finance"]},
+    "agent_c":     {"read": ["*"], "write": ["*"], "deny": ["private", "finance"]},
+    "agent_d":     {"read": ["*"], "write": ["*"], "deny": ["private", "finance"]},
+    "agent_e":     {"read": ["*"], "write": ["*"], "deny": ["private", "finance"]},
+    "reader":      {"read": [], "write": [], "deny": ["private", "finance"]},
+    "monitor":     {"read": [], "write": [], "deny": ["*"]}
   }
 }
